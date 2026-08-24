@@ -925,6 +925,35 @@ install_superpowers() {
   '
 }
 
+ensure_target_user_has_npx() {
+  if ! target_user_has_command npx; then
+    install_node
+  fi
+}
+
+run_as_target_user_with_npx() {
+  run_as_target_user bash -c '
+    set -euo pipefail
+    export NVM_DIR="$HOME/.nvm"
+    [ ! -s "$NVM_DIR/nvm.sh" ] || . "$NVM_DIR/nvm.sh"
+    npx "$@"
+  ' bash "$@"
+}
+
+install_mattpocock_skills() {
+  ensure_target_user_has_npx || return
+  run_as_target_user_with_npx \
+    --yes skills@latest add mattpocock/skills \
+    --global --agent universal --skill '*' --yes
+}
+
+install_caveman() {
+  ensure_target_user_has_npx || return
+  run_as_target_user_with_npx \
+    --yes skills@latest add JuliusBrussee/caveman \
+    --global --agent universal --skill caveman --yes
+}
+
 install_code_review_graph() {
   ensure_target_user_local_bin_on_path || return
 
@@ -1175,6 +1204,8 @@ readonly MODULE_ORDER=(
   install_node
   install_codex
   install_superpowers
+  install_mattpocock_skills
+  install_caveman
   install_code_review_graph
   set_default_editor
   configure_docker
@@ -1206,7 +1237,7 @@ category_modules() {
       printf '%s' "install_common_tools initialize_zsh set_default_editor configure_vim"
       ;;
     development_tools)
-      printf '%s' "install_node install_codex install_superpowers install_code_review_graph"
+      printf '%s' "install_node install_codex install_superpowers install_mattpocock_skills install_caveman install_code_review_graph"
       ;;
     docker) printf '%s' "configure_docker install_docker" ;;
     system_configuration)
@@ -1223,6 +1254,8 @@ module_description() {
     install_node) printf '%s' "Installing Node.js" ;;
     install_codex) printf '%s' "Installing Codex" ;;
     install_superpowers) printf '%s' "Installing Superpowers" ;;
+    install_mattpocock_skills) printf '%s' "Installing Matt Pocock skills" ;;
+    install_caveman) printf '%s' "Installing Caveman" ;;
     install_code_review_graph) printf '%s' "Installing code-review-graph" ;;
     set_default_editor) printf '%s' "Setting default editor" ;;
     configure_docker) printf '%s' "Configuring Docker" ;;

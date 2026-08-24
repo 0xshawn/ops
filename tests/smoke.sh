@@ -257,6 +257,8 @@ readme_lists_node_module() {
 
 readme_lists_developer_install_modules() {
   grep -Fq '| `install_codex` | Install Codex CLI for the target user, installing Node.js first when required |' "$ROOT_DIR/README.md" &&
+    grep -Fq '| `install_mattpocock_skills` | Install or refresh every skill from mattpocock/skills in the target user'\''s `~/.agents/skills` directory |' "$ROOT_DIR/README.md" &&
+    grep -Fq '| `install_caveman` | Install or refresh only the caveman skill in the target user'\''s `~/.agents/skills` directory |' "$ROOT_DIR/README.md" &&
     grep -Fq '| `install_code_review_graph` | Install code-review-graph for the target user with pipx |' "$ROOT_DIR/README.md"
 }
 

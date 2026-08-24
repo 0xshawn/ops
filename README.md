@@ -64,6 +64,8 @@ task logs are hidden; failure logs are printed.
 | `install_node` | Install nvm and the latest Node.js LTS release |
 | `install_codex` | Install Codex CLI for the target user, installing Node.js first when required |
 | `install_superpowers` | Install or upgrade to the latest official semantic-version Superpowers release and link its skills for discovery |
+| `install_mattpocock_skills` | Install or refresh every skill from mattpocock/skills in the target user's `~/.agents/skills` directory |
+| `install_caveman` | Install or refresh only the caveman skill in the target user's `~/.agents/skills` directory |
 | `install_code_review_graph` | Install code-review-graph for the target user with pipx |
 | `set_default_editor` | Set Vim as the system default editor |
 | `configure_docker` | Write `/etc/docker/daemon.json` (data root `/data/docker`, JSON log limits) |
