@@ -91,6 +91,7 @@ printf 'KEYS_BEGIN\n'; cat "$TEST_KEYS"; printf 'KEYS_END\n'
     def test_main_shows_create_user_prompts_in_the_terminal(self) -> None:
         with tempfile.TemporaryDirectory() as temporary_directory:
             driver = Path(temporary_directory) / "interactive_user_driver.sh"
+            stderr_file = Path(temporary_directory) / "stderr"
             driver.write_text(
                 script_definitions()
                 + """
@@ -117,6 +118,13 @@ main create_user
 
             pid, fd = pty.fork()
             if pid == 0:
+                stderr_fd = os.open(
+                    stderr_file,
+                    os.O_WRONLY | os.O_CREAT | os.O_TRUNC,
+                    0o600,
+                )
+                os.dup2(stderr_fd, 2)
+                os.close(stderr_fd)
                 os.execve("/bin/bash", ["/bin/bash", str(driver)], os.environ.copy())
 
             output = bytearray()
@@ -163,6 +171,7 @@ main create_user
                     except ChildProcessError:
                         pass
                 os.close(fd)
+            hidden_stderr = stderr_file.read_text()
 
         text = output.decode(errors="replace")
         self.assertEqual(username_input_index, len(username_inputs), text)
@@ -179,6 +188,7 @@ main create_user
         )
         self.assertIn("ROOT:usermod -aG sudo alice", text)
         self.assertIn("✓ Creating or configuring a user", interactive_output)
+        self.assertEqual(hidden_stderr, "")
 
     def test_retries_invalid_values_and_configures_new_user(self) -> None:
         key = "ssh-ed25519 AAAATEST alice@example"

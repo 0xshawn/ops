@@ -532,6 +532,8 @@ run_task() {
   (
     if [ "$interactive" -eq 0 ]; then
       exec >"$TASK_LOG_FILE" 2>&1
+    elif has_controlling_terminal; then
+      exec 2>/dev/tty
     fi
     if "$@"; then
       printf '%s\n' "$TARGET_USER" "$TARGET_HOME" "$TARGET_GROUP" >"$TASK_STATE_FILE"
