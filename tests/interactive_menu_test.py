@@ -25,6 +25,8 @@ MODULES = [
     "install_node",
     "install_codex",
     "install_superpowers",
+    "install_mattpocock_skills",
+    "install_caveman",
     "install_code_review_graph",
     "set_default_editor",
     "configure_docker",
@@ -47,6 +49,8 @@ DEVELOPMENT_TOOLS = [
     "install_node",
     "install_codex",
     "install_superpowers",
+    "install_mattpocock_skills",
+    "install_caveman",
     "install_code_review_graph",
 ]
 DOCKER = ["configure_docker", "install_docker"]

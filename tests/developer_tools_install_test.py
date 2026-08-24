@@ -234,6 +234,57 @@ install_code_review_graph
     return result, trace
 
 
+def run_skill_installer(
+    installer: str,
+    *,
+    npx_available: bool = True,
+    node_exit: int = 0,
+    npx_exit: int = 0,
+) -> tuple[subprocess.CompletedProcess[str], list[str]]:
+    with tempfile.TemporaryDirectory() as temporary_directory:
+        directory = Path(temporary_directory)
+        target_home = directory / "home"
+        target_home.mkdir()
+        trace_file = directory / "trace"
+        driver = directory / "skill_installer_driver.sh"
+        driver.write_text(
+            script_definitions()
+            + f"""
+TARGET_HOME={shlex.quote(str(target_home))}
+TRACE_FILE={shlex.quote(str(trace_file))}
+NPX_AVAILABLE={int(npx_available)}
+NODE_EXIT={node_exit}
+NPX_EXIT={npx_exit}
+export TRACE_FILE NPX_EXIT
+
+target_user_has_command() {{
+  [ "$1" = npx ] && [ "$NPX_AVAILABLE" -eq 1 ]
+}}
+
+install_node() {{
+  printf 'INSTALL_NODE\n' >>"$TRACE_FILE"
+  [ "$NODE_EXIT" -eq 0 ] || return "$NODE_EXIT"
+  NPX_AVAILABLE=1
+}}
+
+npx() {{
+  printf 'NPX:' >>"$TRACE_FILE"
+  printf '<%s>' "$@" >>"$TRACE_FILE"
+  printf '\n' >>"$TRACE_FILE"
+  return "$NPX_EXIT"
+}}
+export -f npx
+
+run_as_target_user() {{ HOME="$TARGET_HOME" "$@"; }}
+
+{installer}
+"""
+        )
+        result = subprocess.run(["/bin/bash", str(driver)], capture_output=True, text=True)
+        trace = trace_file.read_text().splitlines() if trace_file.exists() else []
+    return result, trace
+
+
 def run_superpowers(
     repository: str = "missing",
     link: str = "missing",
@@ -328,6 +379,65 @@ install_superpowers
 
 
 class DeveloperToolsInstallTest(unittest.TestCase):
+    def test_mattpocock_installs_every_skill_globally_to_universal_directory(self) -> None:
+        result, trace = run_skill_installer("install_mattpocock_skills")
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(trace, [
+            "NPX:<--yes><skills@latest><add><mattpocock/skills>"
+            "<--global><--agent><universal><--skill><*><--yes>"
+        ])
+
+    def test_caveman_installs_only_caveman_globally_to_universal_directory(self) -> None:
+        result, trace = run_skill_installer("install_caveman")
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(trace, [
+            "NPX:<--yes><skills@latest><add><JuliusBrussee/caveman>"
+            "<--global><--agent><universal><--skill><caveman><--yes>"
+        ])
+
+    def test_skill_installer_installs_node_when_npx_is_missing(self) -> None:
+        result, trace = run_skill_installer(
+            "install_caveman", npx_available=False
+        )
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(trace[0], "INSTALL_NODE")
+        self.assertTrue(trace[1].startswith("NPX:"))
+
+    def test_skill_installer_stops_when_node_installation_fails(self) -> None:
+        result, trace = run_skill_installer(
+            "install_mattpocock_skills", npx_available=False, node_exit=42
+        )
+
+        self.assertEqual(result.returncode, 42, result.stderr)
+        self.assertEqual(trace, ["INSTALL_NODE"])
+
+    def test_skill_installer_propagates_npx_failure(self) -> None:
+        result, trace = run_skill_installer("install_caveman", npx_exit=42)
+
+        self.assertEqual(result.returncode, 42, result.stderr)
+        self.assertEqual(len(trace), 1)
+
+    def test_skill_installers_are_registered_in_canonical_order(self) -> None:
+        definitions = script_definitions()
+
+        self.assertIn(
+            "  install_superpowers\n"
+            "  install_mattpocock_skills\n"
+            "  install_caveman\n"
+            "  install_code_review_graph",
+            definitions,
+        )
+        self.assertIn(
+            'install_mattpocock_skills) printf \'%s\' "Installing Matt Pocock skills"',
+            definitions,
+        )
+        self.assertIn(
+            'install_caveman) printf \'%s\' "Installing Caveman"', definitions
+        )
+
     def test_superpowers_first_install_uses_latest_release_and_links_skills(self) -> None:
         result, trace, evidence = run_superpowers()
         self.assertEqual(result.returncode, 0, result.stderr)
