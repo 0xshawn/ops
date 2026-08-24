@@ -1,14 +1,17 @@
 #!/usr/bin/env python3
 
 import errno
+import fcntl
 import os
 import pty
 import re
 import select
 import shlex
 import signal
+import struct
 import subprocess
 import tempfile
+import termios
 import time
 import unittest
 from pathlib import Path
@@ -80,9 +83,21 @@ def final_render(output: str) -> str:
     return final.split("\nRESULT:", 1)[0]
 
 
-def run_pty(argv: list[str], input_bytes: bytes = b"", wait_for: bytes | None = None) -> tuple[int, str]:
+def run_pty(
+    argv: list[str],
+    input_bytes: bytes = b"",
+    wait_for: bytes | None = None,
+    terminal_size: tuple[int, int] | None = None,
+    preserve_ansi: bool = False,
+) -> tuple[int, str]:
     pid, fd = pty.fork()
     if pid == 0:
+        if terminal_size is not None:
+            fcntl.ioctl(
+                0,
+                termios.TIOCSWINSZ,
+                struct.pack("HHHH", *terminal_size, 0, 0),
+            )
         os.execve(argv[0], argv, os.environ.copy())
 
     output = bytearray()
@@ -120,7 +135,10 @@ def run_pty(argv: list[str], input_bytes: bytes = b"", wait_for: bytes | None = 
 
     _, wait_status = os.waitpid(pid, 0)
     status = os.waitstatus_to_exitcode(wait_status)
-    text = clean_output(bytes(output))
+    if preserve_ansi:
+        text = bytes(output).decode(errors="replace").replace("\r", "")
+    else:
+        text = clean_output(bytes(output))
     if wait_for is not None and not sent_input:
         raise AssertionError(f"PTY prompt was not shown:\n{text}")
     return status, text
@@ -202,6 +220,23 @@ class InteractiveMenuTest(unittest.TestCase):
         output, selected = self.run_menu(b"\x1b[C\x1b[B \r")
         self.assertNotIn("install_common_tools", selected)
         self.assertIn("[-] Base tools", output)
+
+    def test_redraw_counts_wrapped_terminal_rows(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary_directory:
+            driver = create_menu_driver(Path(temporary_directory))
+            status, output = run_pty(
+                ["/bin/bash", str(driver)],
+                input_bytes=b"\x1b[B\x1b[B\x1b[B\x1b[C\x1b[B \r",
+                wait_for=b"Use Up/Down",
+                terminal_size=(24, 65),
+                preserve_ansi=True,
+            )
+
+        self.assertEqual(status, 0, clean_output(output.encode()))
+        self.assertEqual(
+            re.findall(r"\x1b\[(\d+)A", output),
+            ["10", "10", "10", "10", "18", "18"],
+        )
 
     def test_space_on_clear_action_clears_all_and_focuses_first_category(self) -> None:
         output, selected = self.run_menu(b"\x1b[A \r \r")

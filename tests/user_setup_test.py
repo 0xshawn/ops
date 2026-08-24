@@ -1,9 +1,14 @@
 #!/usr/bin/env python3
 
-import shlex
+import errno
 import os
+import pty
+import select
+import shlex
+import signal
 import subprocess
 import tempfile
+import time
 import unittest
 from pathlib import Path
 
@@ -82,6 +87,98 @@ printf 'KEYS_BEGIN\n'; cat "$TEST_KEYS"; printf 'KEYS_END\n'
             result = subprocess.run(["/bin/bash", str(driver)], capture_output=True, text=True)
         self.assertIn("STATUS=20", result.stdout)
         self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_main_shows_create_user_prompts_in_the_terminal(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary_directory:
+            driver = Path(temporary_directory) / "interactive_user_driver.sh"
+            driver.write_text(
+                script_definitions()
+                + """
+require_supported_os() { :; }
+init_target_user() {
+  TARGET_USER=tester
+  TARGET_HOME=/home/tester
+  TARGET_GROUP=tester
+}
+require_sudo() { :; }
+getent() {
+  if [ "$1" = passwd ] && [ "$2" = alice ]; then
+    printf 'alice:x:1001:1001::/home/alice:/bin/bash\n'
+  elif [ "$1" = group ] && [ "$2" = 1001 ]; then
+    printf 'alice:x:1001:\n'
+  else
+    return 2
+  fi
+}
+run_as_root() { printf 'ROOT:%s\n' "$*"; }
+main create_user
+"""
+            )
+
+            pid, fd = pty.fork()
+            if pid == 0:
+                os.execve("/bin/bash", ["/bin/bash", str(driver)], os.environ.copy())
+
+            output = bytearray()
+            username_inputs = [b"Bad User\n", b"alice\n"]
+            username_input_index = 0
+            key_sent = False
+            wait_status = None
+            deadline = time.monotonic() + 3
+            try:
+                while time.monotonic() < deadline:
+                    readable, _, _ = select.select([fd], [], [], 0.05)
+                    if readable:
+                        try:
+                            chunk = os.read(fd, 4096)
+                        except OSError as error:
+                            if error.errno != errno.EIO:
+                                raise
+                            chunk = b""
+                        output.extend(chunk)
+
+                    prompt_count = output.count(b"Username (leave empty to skip): ")
+                    if username_input_index < min(prompt_count, len(username_inputs)):
+                        os.write(fd, username_inputs[username_input_index])
+                        username_input_index += 1
+                    if not key_sent and b"SSH public key (optional): " in output:
+                        os.write(fd, b"\n")
+                        key_sent = True
+
+                    finished_pid, candidate_status = os.waitpid(pid, os.WNOHANG)
+                    if finished_pid == pid:
+                        wait_status = candidate_status
+                        break
+                else:
+                    os.kill(pid, signal.SIGKILL)
+                    _, wait_status = os.waitpid(pid, 0)
+            finally:
+                if wait_status is None:
+                    try:
+                        os.kill(pid, signal.SIGKILL)
+                    except ProcessLookupError:
+                        pass
+                    try:
+                        os.waitpid(pid, 0)
+                    except ChildProcessError:
+                        pass
+                os.close(fd)
+
+        text = output.decode(errors="replace")
+        self.assertEqual(username_input_index, len(username_inputs), text)
+        self.assertTrue(key_sent, text)
+        self.assertIsNotNone(wait_status, text)
+        assert wait_status is not None
+        self.assertEqual(os.waitstatus_to_exitcode(wait_status), 0, text)
+        interactive_output = text.rpartition("START Creating or configuring a user\r\n")[2]
+        self.assertIn("Invalid username. Use lowercase letters", interactive_output)
+        self.assertNotIn("\x1b[?25l", interactive_output)
+        self.assertNotRegex(
+            interactive_output,
+            r"\r[|/\\-] Creating or configuring a user",
+        )
+        self.assertIn("ROOT:usermod -aG sudo alice", text)
+        self.assertIn("✓ Creating or configuring a user", interactive_output)
 
     def test_retries_invalid_values_and_configures_new_user(self) -> None:
         key = "ssh-ed25519 AAAATEST alice@example"

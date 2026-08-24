@@ -501,34 +501,45 @@ render_spinner() {
 }
 
 run_task() {
+  local interactive=0
+  if [ "${1:-}" = --interactive ]; then
+    interactive=1
+    shift
+  fi
   local description="$1"
   local status
   local task_state=()
   shift
-  TASK_LOG_FILE="$(mktemp)" || return
+  TASK_LOG_FILE=""
+  if [ "$interactive" -eq 0 ]; then
+    TASK_LOG_FILE="$(mktemp)" || return
+  fi
   TASK_STATE_FILE="$(mktemp)" || {
     status=$?
-    rm -f "$TASK_LOG_FILE"
+    [ -z "$TASK_LOG_FILE" ] || rm -f "$TASK_LOG_FILE"
     TASK_LOG_FILE=""
     return "$status"
   }
 
-  if [ -t 1 ]; then
+  if [ "$interactive" -eq 1 ] || [ ! -t 1 ]; then
+    printf 'START %s\n' "$description"
+  else
     printf '\033[?25l'
     render_spinner "$description" &
     TASK_SPINNER_PID=$!
-  else
-    printf 'START %s\n' "$description"
   fi
 
   (
+    if [ "$interactive" -eq 0 ]; then
+      exec >"$TASK_LOG_FILE" 2>&1
+    fi
     if "$@"; then
       printf '%s\n' "$TARGET_USER" "$TARGET_HOME" "$TARGET_GROUP" >"$TASK_STATE_FILE"
       exit 0
     else
       exit "$?"
     fi
-  ) >"$TASK_LOG_FILE" 2>&1 &
+  ) &
   TASK_COMMAND_PID=$!
 
   if wait "$TASK_COMMAND_PID"; then
@@ -564,7 +575,7 @@ run_task() {
   fi
 
   [ -t 1 ] && printf '\r\033[2K✗ %s\n' "$description" || printf 'FAILED %s\n' "$description"
-  cat "$TASK_LOG_FILE"
+  [ -z "$TASK_LOG_FILE" ] || cat "$TASK_LOG_FILE"
   cleanup_task_status
   return "$status"
 }
@@ -1272,12 +1283,17 @@ select_modules_interactively() {
   local last_visible_index
   local marker
   local menu_line_count=0
+  local menu_line
+  local menu_line_highlighted=()
+  local menu_lines=()
   local message=""
   local module
   local module_index
   local rendered=0
   local selected_count
   local selected=()
+  local terminal_columns
+  local terminal_size
   local visible_types=()
   local visible_values=()
 
@@ -1285,6 +1301,12 @@ select_modules_interactively() {
   INTERACTIVE_MENU_TTY_OPEN=1
   trap 'cleanup_interactive_menu; cleanup_task_status' EXIT
   trap 'cleanup_interactive_menu; cleanup_task_status; exit 130' INT TERM HUP
+
+  terminal_size="$(stty size <&3 2>/dev/null || true)"
+  terminal_columns="${terminal_size##* }"
+  if ! [[ "$terminal_columns" =~ ^[1-9][0-9]*$ ]]; then
+    terminal_columns=80
+  fi
 
   for ((index = 0; index < ${#MODULE_ORDER[@]}; index++)); do
     if is_default_module "${MODULE_ORDER[$index]}"; then
@@ -1315,15 +1337,21 @@ select_modules_interactively() {
       fi
     done
 
-    printf '\033[2K\rSelect modules to install\n' >&3
-    printf '\033[2K\rUse Up/Down to move, Right/Left to expand/collapse, Space to toggle, Enter to confirm.\n' >&3
+    menu_lines=(
+      "Select modules to install"
+      "Use Up/Down to move, Right/Left to expand/collapse, Space to toggle, Enter to confirm."
+    )
+    menu_line_highlighted=(0 0)
 
     if [ "$current" -eq -1 ]; then
-      printf '\033[2K\r\033[7m> [ Clear all selections ]\033[0m\n' >&3
+      menu_lines+=("> [ Clear all selections ]")
+      menu_line_highlighted+=(1)
     else
-      printf '\033[2K\r  [ Clear all selections ]\n' >&3
+      menu_lines+=("  [ Clear all selections ]")
+      menu_line_highlighted+=(0)
     fi
-    printf '\033[2K\r----------------------------------------\n' >&3
+    menu_lines+=("----------------------------------------")
+    menu_line_highlighted+=(0)
 
     for ((index = 0; index < ${#visible_values[@]}; index++)); do
       focused_type="${visible_types[$index]}"
@@ -1349,11 +1377,15 @@ select_modules_interactively() {
         fi
 
         if [ "$index" -eq "$current" ]; then
-          printf '\033[2K\r\033[7m> [%s] %s\033[0m\n' \
-            "$marker" "$(category_description "$focused_value")" >&3
+          printf -v menu_line '> [%s] %s' \
+            "$marker" "$(category_description "$focused_value")"
+          menu_lines+=("$menu_line")
+          menu_line_highlighted+=(1)
         else
-          printf '\033[2K\r  [%s] %s\n' \
-            "$marker" "$(category_description "$focused_value")" >&3
+          printf -v menu_line '  [%s] %s' \
+            "$marker" "$(category_description "$focused_value")"
+          menu_lines+=("$menu_line")
+          menu_line_highlighted+=(0)
         fi
         continue
       fi
@@ -1365,17 +1397,36 @@ select_modules_interactively() {
       [ "${selected[$module_index]}" -eq 1 ] && marker="x"
 
       if [ "$index" -eq "$current" ]; then
-        printf '\033[2K\r\033[7m>   [%s] %-28s %s\033[0m\n' \
-          "$marker" "$focused_value" "$(module_description "$focused_value")" >&3
+        printf -v menu_line '>   [%s] %-28s %s' \
+          "$marker" "$focused_value" "$(module_description "$focused_value")"
+        menu_lines+=("$menu_line")
+        menu_line_highlighted+=(1)
       else
-        printf '\033[2K\r    [%s] %-28s %s\n' \
-          "$marker" "$focused_value" "$(module_description "$focused_value")" >&3
+        printf -v menu_line '    [%s] %-28s %s' \
+          "$marker" "$focused_value" "$(module_description "$focused_value")"
+        menu_lines+=("$menu_line")
+        menu_line_highlighted+=(0)
       fi
     done
 
-    printf '\033[2K\r%s\n' "$message" >&3
+    menu_lines+=("$message")
+    menu_line_highlighted+=(0)
+    menu_line_count=0
+    for ((index = 0; index < ${#menu_lines[@]}; index++)); do
+      menu_line="${menu_lines[$index]}"
+      if [ "${menu_line_highlighted[$index]}" -eq 1 ]; then
+        printf '\033[2K\r\033[7m%s\033[0m\n' "$menu_line" >&3
+      else
+        printf '\033[2K\r%s\n' "$menu_line" >&3
+      fi
+      if [ -z "$menu_line" ]; then
+        menu_line_count=$((menu_line_count + 1))
+      else
+        menu_line_count=$((menu_line_count + (${#menu_line} + terminal_columns - 1) / terminal_columns))
+      fi
+    done
+
     rendered=1
-    menu_line_count=$((${#visible_values[@]} + 5))
     message=""
     key=""
 
@@ -1529,7 +1580,11 @@ EOF
 
 run_module() {
   local module="$1"
-  run_task "$(module_description "$module")" "$module"
+  if [ "$module" = create_user ]; then
+    run_task --interactive "$(module_description "$module")" "$module"
+  else
+    run_task "$(module_description "$module")" "$module"
+  fi
 }
 
 is_selected_module() {

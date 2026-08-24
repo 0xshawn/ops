@@ -257,6 +257,24 @@ render_spinner "Task"
         self.assertIn("FAILED Failed task", result.stdout)
         self.assertIn("failure-detail", result.stdout)
 
+    def test_interactive_tasks_expose_output_and_preserve_status(self):
+        cases = (
+            ("Successful", 0, "OK Successful interactive task"),
+            ("Skipped", TASK_SKIPPED, "SKIPPED Skipped interactive task"),
+            ("Failed", 23, "FAILED Failed interactive task"),
+        )
+        for label, command_status, expected_status in cases:
+            with self.subTest(label=label):
+                result = run_driver(
+                    f"run_task --interactive '{label} interactive task' "
+                    f"bash -c 'echo visible-{label.lower()}; exit {command_status}'"
+                )
+                expected_returncode = 0 if command_status == TASK_SKIPPED else command_status
+                self.assertEqual(result.returncode, expected_returncode, result.stdout)
+                self.assertIn(f"START {label} interactive task", result.stdout)
+                self.assertIn(f"visible-{label.lower()}", result.stdout)
+                self.assertIn(expected_status, result.stdout)
+
     def test_intermediate_module_failure_stops_later_commands(self):
         result = run_driver(
             """
