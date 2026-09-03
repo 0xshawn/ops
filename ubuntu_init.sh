@@ -782,11 +782,20 @@ install_common_tools() {
     build-essential
   )
 
+  local missing_packages=()
+  local package
+  for package in "${packages[@]}"; do
+    dpkg-query -W -f='${Status}' "$package" 2>/dev/null |
+      grep -Fxq 'install ok installed' || missing_packages+=( "$package" )
+  done
+
+  [ "${#missing_packages[@]}" -gt 0 ] || return "$TASK_SKIPPED"
   run_as_root apt update || return
-  run_as_root apt install -y "${packages[@]}"
+  run_as_root apt install -y "${missing_packages[@]}"
 }
 
 initialize_zsh() {
+  local current_shell
   local zsh_path
 
   zsh_path="$(command -v zsh || true)"
@@ -795,7 +804,10 @@ initialize_zsh() {
     return
   fi
 
-  run_as_root chsh -s "$zsh_path" "$TARGET_USER" || return
+  current_shell="$(getent passwd "$TARGET_USER" | cut -d: -f7)"
+  if [ "$current_shell" != "$zsh_path" ]; then
+    run_as_root chsh -s "$zsh_path" "$TARGET_USER" || return
+  fi
   run_as_target_user zsh -lc '
     set -euo pipefail
 
@@ -807,11 +819,16 @@ initialize_zsh() {
       git clone --depth 1 https://github.com/junegunn/fzf.git "$HOME/.fzf"
     fi
 
-    "$HOME/.fzf/install" --all
+    if [ -x "$HOME/.fzf/install" ] && [ ! -f "$HOME/.fzf.zsh" ]; then
+      "$HOME/.fzf/install" --all
+    fi
   '
 }
 
 install_node() {
+  if target_user_has_command node && target_user_has_command npm; then
+    return "$TASK_SKIPPED"
+  fi
   run_as_target_user bash -c '
     set -euo pipefail
     export NVM_DIR="$HOME/.nvm"
@@ -859,7 +876,7 @@ install_codex() {
 
   run_as_target_user bash -c '
     set -euo pipefail
-    curl -fsSL https://chatgpt.com/codex/install.sh |
+    curl -fsSL https://raw.githubusercontent.com/openai/codex/refs/heads/main/scripts/install/install.sh |
       CODEX_NON_INTERACTIVE=1 sh
   ' || return
 
@@ -877,6 +894,12 @@ install_superpowers() {
     checkout="$HOME/.codex/superpowers"
     skills="$checkout/skills"
     link="$HOME/.agents/skills/superpowers"
+
+    if [ -d "$checkout/.git" ] && [ -L "$link" ] &&
+      [ "$(readlink -m "$link")" = "$(readlink -m "$checkout/skills")" ] &&
+      git -C "$checkout" describe --tags --exact-match >/dev/null 2>&1; then
+      exit 20
+    fi
 
     if [ -e "$link" ] || [ -L "$link" ]; then
       if [ ! -L "$link" ] || [ "$(readlink -m "$link")" != "$(readlink -m "$skills")" ]; then
@@ -948,6 +971,9 @@ install_mattpocock_skills() {
 }
 
 install_caveman() {
+  if run_as_target_user bash -c '[ -d "$HOME/.agents/skills/caveman" ]'; then
+    return "$TASK_SKIPPED"
+  fi
   ensure_target_user_has_npx || return
   run_as_target_user_with_npx \
     --yes skills@latest add JuliusBrussee/caveman \
@@ -1281,7 +1307,7 @@ is_known_module() {
 }
 
 is_default_module() {
-  [ "$1" != create_user ]
+  [ "$1" != create_user ] && [ "$1" != install_superpowers ]
 }
 
 list_modules() {
